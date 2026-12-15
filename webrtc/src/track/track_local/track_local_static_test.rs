@@ -566,6 +566,77 @@ fn vp8_binding(
     }
 }
 
+const SAMPLE_KEY: usize = 0x5a;
+
+#[derive(Debug, Default)]
+struct SeenAttributes(std::sync::Mutex<Vec<Option<usize>>>);
+
+#[async_trait]
+impl TrackLocalWriter for SeenAttributes {
+    async fn write_rtp_with_attributes(
+        &self,
+        pkt: &rtp::packet::Packet,
+        attr: &Attributes,
+    ) -> Result<usize> {
+        self.0.lock().unwrap().push(attr.get(&SAMPLE_KEY).copied());
+        Ok(pkt.payload.len())
+    }
+}
+
+// A sample's attributes must reach the interceptors with every one of its packets, behind the
+// binding's queue, and a sample written without any must carry none.
+#[tokio::test]
+async fn test_track_local_static_sample_attributes_ride_every_packet_of_their_sample() -> Result<()>
+{
+    let seen = Arc::new(SeenAttributes::default());
+    let track = TrackLocalStaticSample::new(
+        RTCRtpCodecCapability {
+            mime_type: MIME_TYPE_VP8.to_owned(),
+            clock_rate: 90000,
+            ..Default::default()
+        },
+        "video".to_owned(),
+        "webrtc-rs".to_owned(),
+    );
+    track
+        .bind(&vp8_binding(
+            "0",
+            1,
+            Arc::clone(&seen) as Arc<dyn TrackLocalWriter + Send + Sync>,
+        ))
+        .await?;
+    let sample = |bytes: usize| media::Sample {
+        data: Bytes::from(vec![0u8; bytes]),
+        duration: std::time::Duration::from_millis(33),
+        ..Default::default()
+    };
+    let mut attributes = Attributes::new();
+    attributes.insert(SAMPLE_KEY, 7);
+
+    track
+        .write_sample_with_attributes(&sample(4096), &attributes)
+        .await?;
+    track.write_sample(&sample(100)).await?;
+
+    let seen = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let so_far = seen.0.lock().unwrap().clone();
+            if so_far.last() == Some(&None) {
+                return so_far;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("both samples reach the binding");
+    let (plain, carried) = seen.split_last().unwrap();
+    assert!(carried.len() > 1, "the first sample spans several packets");
+    assert!(carried.iter().all(|seen| *seen == Some(7)));
+    assert_eq!(*plain, None);
+
+    Ok(())
+}
+
 // A binding whose transport cannot keep up (a TCP TURN path with a full send buffer) must not
 // hold the writer or delay the other viewers bound to the same track.
 #[tokio::test]

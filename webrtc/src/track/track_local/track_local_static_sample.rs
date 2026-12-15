@@ -133,6 +133,29 @@ impl TrackLocalStaticSample {
         sample: &Sample,
         extensions: &[rtp::extension::HeaderExtension],
     ) -> Result<()> {
+        self.write_sample_with_extensions_attributes(sample, extensions, &Attributes::new())
+            .await
+    }
+
+    /// Write a sample whose packets reach every binding's interceptors with `attributes`, after
+    /// the binding's own queue, so an interceptor can tell which sample each packet came from.
+    ///
+    /// See [`TrackLocalStaticSample::write_sample`] for further details.
+    pub async fn write_sample_with_attributes(
+        &self,
+        sample: &Sample,
+        attributes: &Attributes,
+    ) -> Result<()> {
+        self.write_sample_with_extensions_attributes(sample, &[], attributes)
+            .await
+    }
+
+    async fn write_sample_with_extensions_attributes(
+        &self,
+        sample: &Sample,
+        extensions: &[rtp::extension::HeaderExtension],
+        attributes: &Attributes,
+    ) -> Result<()> {
         let mut internal = self.internal.lock().await;
 
         if internal.packetizer.is_none() || internal.sequencer.is_none() {
@@ -198,7 +221,7 @@ impl TrackLocalStaticSample {
         for p in packets {
             if let Err(err) = self
                 .rtp_track
-                .write_rtp_with_extensions(&p, extensions)
+                .write_rtp_with_extensions_attributes(&p, extensions, attributes)
                 .await
             {
                 write_errs.push(err);
