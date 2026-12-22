@@ -22,7 +22,8 @@ use crate::use_candidate::*;
 #[async_trait]
 trait ControllingSelector {
     async fn start(&self);
-    async fn contact_candidates(&self);
+    /// Keeps the route alive or settles on one, returning whether the pairs are still to be checked.
+    async fn contact_candidates(&self) -> bool;
     async fn ping_candidate(
         &self,
         local: &Arc<dyn Candidate + Send + Sync>,
@@ -48,7 +49,8 @@ trait ControllingSelector {
 #[async_trait]
 trait ControlledSelector {
     async fn start(&self);
-    async fn contact_candidates(&self);
+    /// Keeps the route alive or settles on one, returning whether the pairs are still to be checked.
+    async fn contact_candidates(&self) -> bool;
     async fn ping_candidate(
         &self,
         local: &Arc<dyn Candidate + Send + Sync>,
@@ -171,11 +173,11 @@ impl AgentInternal {
         }
     }
 
-    pub(crate) async fn contact_candidates(&self) {
+    pub(crate) async fn contact_candidates(&self) -> bool {
         if self.is_controlling.load(Ordering::SeqCst) {
-            ControllingSelector::contact_candidates(self).await;
+            ControllingSelector::contact_candidates(self).await
         } else {
-            ControlledSelector::contact_candidates(self).await;
+            ControlledSelector::contact_candidates(self).await
         }
     }
 
@@ -229,7 +231,7 @@ impl ControllingSelector for AgentInternal {
         *self.start_time.lock() = Instant::now();
     }
 
-    async fn contact_candidates(&self) {
+    async fn contact_candidates(&self) -> bool {
         // A lite selector should not contact candidates
         if self.lite.load(Ordering::SeqCst) {
             // This only happens if both peers are lite. See RFC 8445 S6.1.1 and S6.2
@@ -272,9 +274,10 @@ impl ControllingSelector for AgentInternal {
 
                 self.nominate_pair().await;
             } else {
-                self.ping_all_candidates().await;
+                return true;
             }
         }
+        false
     }
 
     async fn ping_candidate(
@@ -363,6 +366,8 @@ impl ControllingSelector for AgentInternal {
         log::trace!("controllingSelector: sendBindingSuccess");
 
         if let Some(p) = self.find_pair(local, remote).await {
+            p.revive();
+
             let nominated_pair_is_none = {
                 let nominated_pair = self.nominated_pair.lock().await;
                 nominated_pair.is_none()
@@ -408,7 +413,7 @@ impl ControllingSelector for AgentInternal {
 impl ControlledSelector for AgentInternal {
     async fn start(&self) {}
 
-    async fn contact_candidates(&self) {
+    async fn contact_candidates(&self) -> bool {
         // A lite selector should not contact candidates
         if self.lite.load(Ordering::SeqCst) {
             self.validate_selected_pair().await;
@@ -418,8 +423,9 @@ impl ControlledSelector for AgentInternal {
                 self.check_keepalive().await;
             }
         } else {
-            self.ping_all_candidates().await;
+            return true;
         }
+        false
     }
 
     async fn ping_candidate(

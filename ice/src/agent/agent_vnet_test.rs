@@ -72,12 +72,22 @@ pub(crate) const VNET_STUN_SERVER_IP: &str = "1.2.3.4";
 pub(crate) const VNET_STUN_SERVER_PORT: u16 = 3478;
 
 pub(crate) async fn build_simple_vnet(
+    nat_type0: nat::NatType,
+    nat_type1: nat::NatType,
+) -> Result<VNet, Error> {
+    build_simple_vnet_with_delay(nat_type0, nat_type1, Duration::ZERO).await
+}
+
+/// [`build_simple_vnet`] with the server `wan_delay` away, each way.
+pub(crate) async fn build_simple_vnet_with_delay(
     _nat_type0: nat::NatType,
     _nat_type1: nat::NatType,
+    wan_delay: Duration,
 ) -> Result<VNet, Error> {
     // WAN
     let wan = Arc::new(Mutex::new(router::Router::new(router::RouterConfig {
         cidr: "0.0.0.0/0".to_owned(),
+        min_delay: wan_delay,
         ..Default::default()
     })?));
 

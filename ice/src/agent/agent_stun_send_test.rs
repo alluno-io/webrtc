@@ -144,3 +144,74 @@ async fn test_never_writable_local_socket_does_not_stop_checks_on_other_pairs() 
     a.close().await?;
     Ok(())
 }
+
+/// A pair whose peer hears every check and never answers.
+async fn unanswered_pair(a: &Agent) -> Result<(Arc<CandidatePair>, UdpSocket)> {
+    let ours: Arc<dyn Conn + Send + Sync> = Arc::new(UdpSocket::bind("127.0.0.1:0").await?);
+    let peer = UdpSocket::bind("127.0.0.1:0").await?;
+    let local = host_candidate(ours.local_addr()?, Some(ours));
+    let remote = host_candidate(peer.local_addr()?, None);
+    a.internal
+        .add_pair(Arc::clone(&local), Arc::clone(&remote))
+        .await;
+    let pair = a.internal.find_pair(&local, &remote).await;
+    Ok((pair.expect("the pair just added"), peer))
+}
+
+#[tokio::test]
+async fn regression_a_burst_of_new_candidates_leaves_a_pair_its_checks() -> Result<()> {
+    let a = Agent::new(AgentConfig::default()).await?;
+    let (pair, peer) = unanswered_pair(&a).await?;
+
+    for _ in 0..20 {
+        a.internal.ping_all_candidates().await;
+        tokio::task::yield_now().await;
+    }
+
+    let mut heard = 0;
+    let mut buf = [0u8; 1500];
+    let quiet = Duration::from_millis(50);
+    while let Ok(Ok(_)) = tokio::time::timeout(quiet, peer.recv_from(&mut buf)).await {
+        heard += 1;
+    }
+    assert_eq!(heard, 1);
+    assert_eq!(
+        pair.state.load(Ordering::SeqCst),
+        CandidatePairState::InProgress as u8
+    );
+    a.close().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn regression_a_pair_given_up_is_checked_again_once_the_peer_checks_it() -> Result<()> {
+    let a = Agent::new(AgentConfig {
+        is_controlling: true,
+        ..Default::default()
+    })
+    .await?;
+    let (pair, peer) = unanswered_pair(&a).await?;
+    pair.binding_request_count.store(100, Ordering::SeqCst);
+    a.internal.ping_all_candidates().await;
+    assert_eq!(
+        pair.state.load(Ordering::SeqCst),
+        CandidatePairState::Failed as u8
+    );
+
+    a.internal
+        .handle_binding_request(&binding_request(), &pair.local, &pair.remote)
+        .await;
+    a.internal.ping_all_candidates().await;
+
+    let mut heard = vec![];
+    let mut buf = [0u8; 1500];
+    let quiet = Duration::from_millis(50);
+    while let Ok(Ok((n, _))) = tokio::time::timeout(quiet, peer.recv_from(&mut buf)).await {
+        let mut message = Message::new();
+        message.write(&buf[..n])?;
+        heard.push(message.typ);
+    }
+    assert!(heard.contains(&BINDING_REQUEST), "heard {heard:?}");
+    a.close().await?;
+    Ok(())
+}

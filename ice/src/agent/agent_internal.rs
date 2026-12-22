@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use portable_atomic::{AtomicBool, AtomicU64};
 
 use arc_swap::ArcSwapOption;
@@ -11,6 +13,12 @@ use crate::util::*;
 
 pub type ChanCandidateTx =
     Arc<Mutex<Option<mpsc::Sender<Option<Arc<dyn Candidate + Send + Sync>>>>>>;
+
+/// A local candidate and the remote candidates it is to check.
+type ChecksFrom = (
+    Arc<dyn Candidate + Send + Sync>,
+    Vec<Arc<dyn Candidate + Send + Sync>>,
+);
 
 #[derive(Default)]
 pub(crate) struct UfragPwd {
@@ -62,6 +70,9 @@ pub struct AgentInternal {
     pub(crate) pending_binding_requests: Mutex<Vec<BindingRequest>>,
 
     pub(crate) agent_conn: Arc<AgentConn>,
+
+    // Local candidates whose last round of checks is still going out
+    pub(crate) sending_checks: SyncMutex<HashSet<String>>,
 
     // the following variables won't be changed after init_with_defaults()
     pub(crate) insecure_skip_verify: bool,
@@ -161,6 +172,7 @@ impl AgentInternal {
 
             // AgentConn
             agent_conn: Arc::new(AgentConn::new()),
+            sending_checks: SyncMutex::new(HashSet::new()),
 
             last_consent_ping: AtomicU64::new(0),
         };
@@ -208,7 +220,7 @@ impl AgentInternal {
     }
 
     async fn contact(
-        &self,
+        self: &Arc<Self>,
         last_connection_state: &mut ConnectionState,
         checking_duration: &mut Instant,
     ) {
@@ -236,7 +248,9 @@ impl AgentInternal {
             }
         }
 
-        self.contact_candidates().await;
+        if self.contact_candidates().await {
+            self.ping_all_candidates().await;
+        }
 
         *last_connection_state = self.connection_state.load(Ordering::SeqCst).into();
     }
@@ -363,13 +377,13 @@ impl AgentInternal {
         }
     }
 
-    pub(crate) async fn ping_all_candidates(&self) {
+    /// Checks every pair that can still become the route. Each local candidate sends its own checks,
+    /// one after the other, and starts over only once they are out, so a relay that has to ask for
+    /// permissions first holds back neither the other candidates nor the choice of a route.
+    pub(crate) async fn ping_all_candidates(self: &Arc<Self>) {
         log::trace!("[{}]: pinging all candidates", self.get_name(),);
 
-        let mut pairs: Vec<(
-            Arc<dyn Candidate + Send + Sync>,
-            Arc<dyn Candidate + Send + Sync>,
-        )> = vec![];
+        let mut rounds: HashMap<String, ChecksFrom> = HashMap::new();
 
         {
             let mut checklist = self.agent_conn.checklist.lock().await;
@@ -379,7 +393,13 @@ impl AgentInternal {
                     self.get_name(),
                 );
             }
+            let mut sending = self.sending_checks.lock();
             for p in &mut *checklist {
+                let from = p.local.id();
+                if sending.contains(&from) || p.checked_within(self.check_interval / 2) {
+                    continue;
+                }
+
                 let p_state = p.state.load(Ordering::SeqCst);
                 if p_state == CandidatePairState::Waiting as u8 {
                     p.state
@@ -398,16 +418,33 @@ impl AgentInternal {
                         .store(CandidatePairState::Failed as u8, Ordering::SeqCst);
                 } else {
                     p.binding_request_count.fetch_add(1, Ordering::SeqCst);
-                    let local = p.local.clone();
-                    let remote = p.remote.clone();
-                    pairs.push((local, remote));
+                    *p.checked_at.lock() = Some(Instant::now());
+                    let (_, remotes) = rounds
+                        .entry(from)
+                        .or_insert_with(|| (p.local.clone(), vec![]));
+                    remotes.push(p.remote.clone());
                 }
             }
+            sending.extend(rounds.keys().cloned());
         }
 
-        for (local, remote) in pairs {
-            self.ping_candidate(&local, &remote).await;
+        for (from, (local, remotes)) in rounds {
+            let ai = Arc::clone(self);
+            tokio::spawn(async move {
+                for remote in remotes {
+                    if ai.has_route().await || ai.agent_conn.done.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    ai.ping_candidate(&local, &remote).await;
+                }
+                ai.sending_checks.lock().remove(&from);
+            });
         }
+    }
+
+    /// Whether a pair has been nominated or selected.
+    async fn has_route(&self) -> bool {
+        self.agent_conn.get_selected_pair().is_some() || self.nominated_pair.lock().await.is_some()
     }
 
     pub(crate) async fn add_pair(
