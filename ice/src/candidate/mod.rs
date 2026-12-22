@@ -230,6 +230,7 @@ pub struct CandidatePair {
     pub(crate) nominated: AtomicBool,
     pub(crate) nominate_on_binding_success: AtomicBool,
     pub(crate) checked_at: SyncMutex<Option<Instant>>,
+    pub(crate) round_trip: SyncMutex<Option<Duration>>,
 }
 
 impl Default for CandidatePair {
@@ -243,6 +244,7 @@ impl Default for CandidatePair {
             nominated: AtomicBool::new(false),
             nominate_on_binding_success: AtomicBool::new(false),
             checked_at: SyncMutex::new(None),
+            round_trip: SyncMutex::new(None),
         }
     }
 }
@@ -297,7 +299,15 @@ impl CandidatePair {
             nominated: AtomicBool::new(false),
             nominate_on_binding_success: AtomicBool::new(false),
             checked_at: SyncMutex::new(None),
+            round_trip: SyncMutex::new(None),
         }
+    }
+
+    /// Whether the packets of this pair go through a relay.
+    pub(crate) fn is_relayed(&self) -> bool {
+        [&self.local, &self.remote]
+            .iter()
+            .any(|candidate| candidate.candidate_type() == CandidateType::Relay)
     }
 
     /// Whether the last check of this pair is less than `interval` old.

@@ -4,6 +4,7 @@
 use util::vnet::nat;
 use util::vnet::net::Net;
 
+use super::agent_selector::direct_lead;
 use super::agent_vnet_test::*;
 use super::*;
 use crate::candidate::candidate_base::*;
@@ -116,4 +117,90 @@ async fn regression_a_relay_farther_away_than_one_send_may_take_still_becomes_th
     host.close().await?;
     v.close().await?;
     Ok(())
+}
+
+/// Gathers the addresses of `agent` and keeps them to itself.
+async fn gather(agent: &Agent) -> Result<()> {
+    let (done, mut gathered) = mpsc::channel(1);
+    agent.on_candidate(Box::new(move |candidate| {
+        let done = done.clone();
+        Box::pin(async move {
+            if candidate.is_none() {
+                let _ = done.send(()).await;
+            }
+        })
+    }));
+    agent.gather_candidates()?;
+    gathered.recv().await;
+    Ok(())
+}
+
+/// Tells `to` the addresses of `from` that are of type `wanted`.
+async fn hand_over(from: &Agent, to: &Agent, wanted: CandidateType) -> Result<()> {
+    for candidate in from.get_local_candidates().await? {
+        if candidate.candidate_type() == wanted {
+            let candidate: Arc<dyn Candidate + Send + Sync> =
+                Arc::new(unmarshal_candidate(candidate.marshal().as_str())?);
+            to.add_remote_candidate(&candidate)?;
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn regression_a_relay_leaves_a_direct_route_the_time_to_answer() -> Result<()> {
+    let nat = nat::NatType::default();
+    let v = build_simple_vnet_with_delay(nat, nat, Duration::from_millis(100)).await?;
+    let types = vec![CandidateType::Host, CandidateType::Relay];
+    let viewer = agent_on(&v.net0, types.clone()).await?;
+    let host = agent_on(&v.net1, types).await?;
+    gather(&viewer).await?;
+    gather(&host).await?;
+    hand_over(&viewer, &host, CandidateType::Relay).await?;
+    hand_over(&host, &viewer, CandidateType::Relay).await?;
+
+    let (viewer_ufrag, viewer_pwd) = viewer.get_local_user_credentials().await;
+    let (host_ufrag, host_pwd) = host.get_local_user_credentials().await;
+    let (_viewer_cancel, cancelled) = mpsc::channel(1);
+    let accepting = Arc::clone(&viewer);
+    tokio::spawn(async move {
+        let _conn = accepting.accept(cancelled, host_ufrag, host_pwd).await;
+    });
+    let (_host_cancel, cancelled) = mpsc::channel(1);
+    let dialing = Arc::clone(&host);
+    let connected = tokio::spawn(async move {
+        dialing
+            .dial(cancelled, viewer_ufrag, viewer_pwd)
+            .await
+            .map(|_| ())
+    });
+
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    hand_over(&viewer, &host, CandidateType::Host).await?;
+    hand_over(&host, &viewer, CandidateType::Host).await?;
+
+    let connected = tokio::time::timeout(Duration::from_secs(15), connected).await;
+    assert!(
+        connected.is_ok_and(|dialed| dialed.is_ok_and(|conn| conn.is_ok())),
+        "never connected"
+    );
+    let route = host.get_selected_candidate_pair().expect("a route");
+    assert!(!route.is_relayed(), "{route}");
+
+    viewer.close().await?;
+    host.close().await?;
+    v.close().await?;
+    Ok(())
+}
+
+#[test]
+fn a_relay_waits_longer_the_farther_away_the_peer_is_and_never_forever() {
+    let wait = Duration::from_millis(500);
+    for (round_trip, lead) in [(0, 500), (15, 530), (250, 1000), (500, 1500), (4000, 1500)] {
+        assert_eq!(
+            direct_lead(wait, Duration::from_millis(round_trip)),
+            Duration::from_millis(lead),
+            "{round_trip} ms"
+        );
+    }
 }

@@ -71,7 +71,27 @@ trait ControlledSelector {
     );
 }
 
+/// The longest a relayed route is held back for a direct one on top of the relay's own wait.
+const LONGEST_DIRECT_LEAD: Duration = Duration::from_secs(1);
+
+/// How long a relayed route with this round trip leaves a direct one to answer: `min_wait`, and two
+/// round trips more, the time a direct route of that distance takes when its first check only opens
+/// the NAT.
+pub(crate) fn direct_lead(min_wait: Duration, round_trip: Duration) -> Duration {
+    min_wait + (round_trip * 2).min(LONGEST_DIRECT_LEAD)
+}
+
 impl AgentInternal {
+    /// Whether a pair may become the route by now.
+    fn is_pair_nominatable(&self, p: &CandidatePair) -> bool {
+        let round_trip = p.round_trip.lock().unwrap_or_default();
+        let lead = direct_lead(self.relay_acceptance_min_wait, round_trip);
+        if p.is_relayed() && self.start_time.lock().elapsed() <= lead {
+            return false;
+        }
+        self.is_nominatable(&p.local) && self.is_nominatable(&p.remote)
+    }
+
     fn is_nominatable(&self, c: &Arc<dyn Candidate + Send + Sync>) -> bool {
         let start_time = *self.start_time.lock();
         match c.candidate_type() {
@@ -253,7 +273,7 @@ impl ControllingSelector for AgentInternal {
         } else {
             let has_nominated_pair =
                 if let Some(p) = self.agent_conn.get_best_valid_candidate_pair().await {
-                    self.is_nominatable(&p.local) && self.is_nominatable(&p.remote)
+                    self.is_pair_nominatable(&p)
                 } else {
                     false
                 };
@@ -331,6 +351,7 @@ impl ControllingSelector for AgentInternal {
             let selected_pair_is_none = self.agent_conn.get_selected_pair().is_none();
 
             if let Some(p) = self.find_pair(local, remote).await {
+                *p.round_trip.lock() = Some(pending_request.timestamp.elapsed());
                 p.state
                     .store(CandidatePairState::Succeeded as u8, Ordering::SeqCst);
                 log::trace!(
@@ -386,10 +407,7 @@ impl ControllingSelector for AgentInternal {
             {
                 if let Some(best_pair) = self.agent_conn.get_best_available_candidate_pair().await {
                     log::trace!("controllingSelector: getBestAvailableCandidatePair {best_pair}");
-                    if best_pair == p
-                        && self.is_nominatable(&p.local)
-                        && self.is_nominatable(&p.remote)
-                    {
+                    if best_pair == p && self.is_pair_nominatable(&p) {
                         log::trace!("The candidate ({}, {}) is the best candidate available, marking it as nominated",
                             p.local, p.remote);
                         {
