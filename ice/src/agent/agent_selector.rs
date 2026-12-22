@@ -22,7 +22,8 @@ use crate::use_candidate::*;
 #[async_trait]
 trait ControllingSelector {
     async fn start(&self);
-    async fn contact_candidates(&self);
+    /// Keeps the route alive or settles on one, returning whether the pairs are still to be checked.
+    async fn contact_candidates(&self) -> bool;
     async fn ping_candidate(
         &self,
         local: &Arc<dyn Candidate + Send + Sync>,
@@ -48,7 +49,8 @@ trait ControllingSelector {
 #[async_trait]
 trait ControlledSelector {
     async fn start(&self);
-    async fn contact_candidates(&self);
+    /// Keeps the route alive or settles on one, returning whether the pairs are still to be checked.
+    async fn contact_candidates(&self) -> bool;
     async fn ping_candidate(
         &self,
         local: &Arc<dyn Candidate + Send + Sync>,
@@ -69,7 +71,27 @@ trait ControlledSelector {
     );
 }
 
+/// The longest a relayed route is held back for a direct one on top of the relay's own wait.
+const LONGEST_DIRECT_LEAD: Duration = Duration::from_secs(1);
+
+/// How long a relayed route with this round trip leaves a direct one to answer: `min_wait`, and two
+/// round trips more, the time a direct route of that distance takes when its first check only opens
+/// the NAT.
+pub(crate) fn direct_lead(min_wait: Duration, round_trip: Duration) -> Duration {
+    min_wait + (round_trip * 2).min(LONGEST_DIRECT_LEAD)
+}
+
 impl AgentInternal {
+    /// Whether a pair may become the route by now.
+    fn is_pair_nominatable(&self, p: &CandidatePair) -> bool {
+        let round_trip = p.round_trip.lock().unwrap_or_default();
+        let lead = direct_lead(self.relay_acceptance_min_wait, round_trip);
+        if p.is_relayed() && self.start_time.lock().elapsed() <= lead {
+            return false;
+        }
+        self.is_nominatable(&p.local) && self.is_nominatable(&p.remote)
+    }
+
     fn is_nominatable(&self, c: &Arc<dyn Candidate + Send + Sync>) -> bool {
         let start_time = *self.start_time.lock();
         match c.candidate_type() {
@@ -171,11 +193,11 @@ impl AgentInternal {
         }
     }
 
-    pub(crate) async fn contact_candidates(&self) {
+    pub(crate) async fn contact_candidates(&self) -> bool {
         if self.is_controlling.load(Ordering::SeqCst) {
-            ControllingSelector::contact_candidates(self).await;
+            ControllingSelector::contact_candidates(self).await
         } else {
-            ControlledSelector::contact_candidates(self).await;
+            ControlledSelector::contact_candidates(self).await
         }
     }
 
@@ -229,7 +251,7 @@ impl ControllingSelector for AgentInternal {
         *self.start_time.lock() = Instant::now();
     }
 
-    async fn contact_candidates(&self) {
+    async fn contact_candidates(&self) -> bool {
         // A lite selector should not contact candidates
         if self.lite.load(Ordering::SeqCst) {
             // This only happens if both peers are lite. See RFC 8445 S6.1.1 and S6.2
@@ -251,7 +273,7 @@ impl ControllingSelector for AgentInternal {
         } else {
             let has_nominated_pair =
                 if let Some(p) = self.agent_conn.get_best_valid_candidate_pair().await {
-                    self.is_nominatable(&p.local) && self.is_nominatable(&p.remote)
+                    self.is_pair_nominatable(&p)
                 } else {
                     false
                 };
@@ -272,9 +294,10 @@ impl ControllingSelector for AgentInternal {
 
                 self.nominate_pair().await;
             } else {
-                self.ping_all_candidates().await;
+                return true;
             }
         }
+        false
     }
 
     async fn ping_candidate(
@@ -328,6 +351,7 @@ impl ControllingSelector for AgentInternal {
             let selected_pair_is_none = self.agent_conn.get_selected_pair().is_none();
 
             if let Some(p) = self.find_pair(local, remote).await {
+                *p.round_trip.lock() = Some(pending_request.timestamp.elapsed());
                 p.state
                     .store(CandidatePairState::Succeeded as u8, Ordering::SeqCst);
                 log::trace!(
@@ -363,6 +387,8 @@ impl ControllingSelector for AgentInternal {
         log::trace!("controllingSelector: sendBindingSuccess");
 
         if let Some(p) = self.find_pair(local, remote).await {
+            p.revive();
+
             let nominated_pair_is_none = {
                 let nominated_pair = self.nominated_pair.lock().await;
                 nominated_pair.is_none()
@@ -381,10 +407,7 @@ impl ControllingSelector for AgentInternal {
             {
                 if let Some(best_pair) = self.agent_conn.get_best_available_candidate_pair().await {
                     log::trace!("controllingSelector: getBestAvailableCandidatePair {best_pair}");
-                    if best_pair == p
-                        && self.is_nominatable(&p.local)
-                        && self.is_nominatable(&p.remote)
-                    {
+                    if best_pair == p && self.is_pair_nominatable(&p) {
                         log::trace!("The candidate ({}, {}) is the best candidate available, marking it as nominated",
                             p.local, p.remote);
                         {
@@ -408,7 +431,7 @@ impl ControllingSelector for AgentInternal {
 impl ControlledSelector for AgentInternal {
     async fn start(&self) {}
 
-    async fn contact_candidates(&self) {
+    async fn contact_candidates(&self) -> bool {
         // A lite selector should not contact candidates
         if self.lite.load(Ordering::SeqCst) {
             self.validate_selected_pair().await;
@@ -418,8 +441,9 @@ impl ControlledSelector for AgentInternal {
                 self.check_keepalive().await;
             }
         } else {
-            self.ping_all_candidates().await;
+            return true;
         }
+        false
     }
 
     async fn ping_candidate(

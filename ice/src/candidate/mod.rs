@@ -24,6 +24,8 @@ use candidate_base::*;
 use portable_atomic::{AtomicBool, AtomicU16, AtomicU8};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, Mutex};
+use tokio::time::{Duration, Instant};
+use util::sync::Mutex as SyncMutex;
 
 use crate::error::Result;
 use crate::network_type::*;
@@ -227,6 +229,8 @@ pub struct CandidatePair {
     pub(crate) state: AtomicU8, // convert it to CandidatePairState,
     pub(crate) nominated: AtomicBool,
     pub(crate) nominate_on_binding_success: AtomicBool,
+    pub(crate) checked_at: SyncMutex<Option<Instant>>,
+    pub(crate) round_trip: SyncMutex<Option<Duration>>,
 }
 
 impl Default for CandidatePair {
@@ -239,6 +243,8 @@ impl Default for CandidatePair {
             binding_request_count: AtomicU16::new(0),
             nominated: AtomicBool::new(false),
             nominate_on_binding_success: AtomicBool::new(false),
+            checked_at: SyncMutex::new(None),
+            round_trip: SyncMutex::new(None),
         }
     }
 }
@@ -292,6 +298,31 @@ impl CandidatePair {
             binding_request_count: AtomicU16::new(0),
             nominated: AtomicBool::new(false),
             nominate_on_binding_success: AtomicBool::new(false),
+            checked_at: SyncMutex::new(None),
+            round_trip: SyncMutex::new(None),
+        }
+    }
+
+    /// Whether the packets of this pair go through a relay.
+    pub(crate) fn is_relayed(&self) -> bool {
+        [&self.local, &self.remote]
+            .iter()
+            .any(|candidate| candidate.candidate_type() == CandidateType::Relay)
+    }
+
+    /// Whether the last check of this pair is less than `interval` old.
+    pub(crate) fn checked_within(&self, interval: Duration) -> bool {
+        self.checked_at
+            .lock()
+            .is_some_and(|checked_at| checked_at.elapsed() < interval)
+    }
+
+    /// Lets a pair that ran out of checks have them again.
+    pub(crate) fn revive(&self) {
+        if self.state.load(Ordering::SeqCst) == CandidatePairState::Failed as u8 {
+            self.binding_request_count.store(0, Ordering::SeqCst);
+            self.state
+                .store(CandidatePairState::Waiting as u8, Ordering::SeqCst);
         }
     }
 
