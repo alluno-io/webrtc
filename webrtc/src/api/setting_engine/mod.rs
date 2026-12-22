@@ -91,6 +91,7 @@ pub struct SettingEngine {
     pub(crate) answering_dtls_role: DTLSRole,
     pub(crate) disable_certificate_fingerprint_verification: bool,
     pub(crate) allow_insecure_verification_algorithm: bool,
+    pub(crate) post_quantum_dtls: bool,
     pub(crate) disable_srtp_replay_protection: bool,
     pub(crate) disable_srtcp_replay_protection: bool,
     pub(crate) vnet: Option<Arc<Net>>,
@@ -294,6 +295,13 @@ impl SettingEngine {
     pub fn allow_insecure_verification_algorithm(&mut self, is_allowed: bool) {
         self.allow_insecure_verification_algorithm = is_allowed;
     }
+
+    /// Agrees on the keys over X25519MLKEM768 in DTLS 1.3 with a peer that can: this side opens its
+    /// handshakes with them and takes them from a peer that does. Every other peer keeps DTLS 1.2.
+    pub fn set_post_quantum_dtls(&mut self, enabled: bool) {
+        self.post_quantum_dtls = enabled;
+    }
+
     /// set_dtls_replay_protection_window sets a replay attack protection window size of dtls_transport connection.
     pub fn set_dtls_replay_protection_window(&mut self, n: usize) {
         self.replay_protection.dtls = n;

@@ -11,6 +11,7 @@ repository = "https://github.com/webrtc-rs/webrtc/tree/master/dtls"
 
 [dependencies]
 util = { workspace = true, default-features = false, features = ["conn"] }
+dimpl = { workspace = true, features = ["aws-lc-rs"] }
 
 byteorder = "1"
 rand_core = "0.6"

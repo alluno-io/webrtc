@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "data",
+    "dimpl",
     "dtls",
     "examples",
     "ice",
@@ -36,6 +37,7 @@ categories = ["network-programming"]
 [workspace.dependencies]
 webrtc = { version = "0.17.1", path = "webrtc" }
 data = { version = "0.17.1", path = "data", package = "webrtc-data" }
+dimpl = { version = "0.9.0", path = "dimpl", default-features = false }
 dtls = { version = "0.17.1", path = "dtls" }
 ice = { version = "0.17.1", path = "ice", package = "webrtc-ice" }
 interceptor = { version = "0.17.1", path = "interceptor" }
