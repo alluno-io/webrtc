@@ -14,7 +14,7 @@ use stun::fingerprint::*;
 use stun::integrity::*;
 use stun::message::*;
 use stun::textattrs::*;
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::{mpsc, watch, Mutex};
 use tokio::time::{Duration, Instant};
 use util::Conn;
 
@@ -76,6 +76,7 @@ pub struct RelayConn<T: 'static + RelayConnObserver + Send + Sync> {
     relay_conn: Arc<Mutex<RelayConnInternal<T>>>,
     refresh_alloc_timer: PeriodicTimer,
     refresh_perms_timer: PeriodicTimer,
+    closed: watch::Sender<bool>,
 }
 
 impl<T: 'static + RelayConnObserver + Send + Sync> RelayConn<T> {
@@ -89,6 +90,7 @@ impl<T: 'static + RelayConnObserver + Send + Sync> RelayConn<T> {
             relayed_addr: config.relayed_addr,
             read_ch_rx: Arc::clone(&config.read_ch_rx),
             relay_conn: Arc::new(Mutex::new(RelayConnInternal::new(obs, config))),
+            closed: watch::Sender::new(false),
         };
 
         let rci1 = Arc::clone(&c.relay_conn);
@@ -157,12 +159,24 @@ impl<T: RelayConnObserver + Send + Sync> Conn for RelayConn<T> {
     /// an Error with Timeout() == true after a fixed time limit;
     /// see SetDeadline and SetWriteDeadline.
     /// On packet-oriented connections, write timeouts are rare.
+    /// The first packet to an address waits for the relay's permission, and goes out once it is
+    /// there even when the caller has stopped waiting.
     async fn send_to(&self, p: &[u8], addr: SocketAddr) -> Result<usize, util::Error> {
-        let mut relay_conn = self.relay_conn.lock().await;
-        match relay_conn.send_to(p, addr).await {
-            Ok(n) => Ok(n),
-            Err(err) => Err(io::Error::other(err.to_string()).into()),
-        }
+        let mut relay_conn = Arc::clone(&self.relay_conn).lock_owned().await;
+        let sent = if relay_conn.is_permitted(&addr) {
+            relay_conn.send_to(p, addr).await
+        } else {
+            let p = p.to_vec();
+            let mut closed = self.closed.subscribe();
+            let sending = tokio::spawn(async move {
+                tokio::select! {
+                    _ = closed.wait_for(|closed| *closed) => Err(Error::ErrAlreadyClosed),
+                    sent = relay_conn.send_to(&p, addr) => sent,
+                }
+            });
+            sending.await.unwrap_or(Err(Error::ErrAlreadyClosed))
+        };
+        sent.map_err(|err| io::Error::other(err.to_string()).into())
     }
 
     /// Returns the local network address.
@@ -178,6 +192,7 @@ impl<T: RelayConnObserver + Send + Sync> Conn for RelayConn<T> {
     /// Any blocked [`Self::recv_from()`] or [`Self::send_to()`] operations
     /// will be unblocked and return errors.
     async fn close(&self) -> Result<(), util::Error> {
+        self.closed.send_replace(true);
         self.refresh_alloc_timer.stop().await;
         self.refresh_perms_timer.stop().await;
 
@@ -358,6 +373,13 @@ impl<T: RelayConnObserver + Send + Sync> RelayConnInternal<T> {
 
         // send via ChannelData
         self.send_channel_data(p, number).await
+    }
+
+    /// Whether the relay already lets packets to `addr` through.
+    fn is_permitted(&self, addr: &SocketAddr) -> bool {
+        self.perm_map
+            .find(addr)
+            .is_some_and(|perm| perm.state() == PermState::Permitted)
     }
 
     /// This func-block would block, per destination IP (, or perm), until
