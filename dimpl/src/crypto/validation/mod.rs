@@ -36,11 +36,15 @@ impl CryptoProvider {
     /// - X25519
     /// - P-256 (secp256r1)
     /// - P-384 (secp384r1)
+    /// - X25519MLKEM768 (DTLS 1.3 only)
     pub fn supported_kx_groups(&self) -> impl Iterator<Item = &'static dyn SupportedKxGroup> {
         self.kx_groups.iter().copied().filter(|kx| {
             matches!(
                 kx.name(),
-                NamedGroup::X25519 | NamedGroup::Secp256r1 | NamedGroup::Secp384r1
+                NamedGroup::X25519MlKem768
+                    | NamedGroup::X25519
+                    | NamedGroup::Secp256r1
+                    | NamedGroup::Secp384r1
             )
         })
     }
@@ -370,26 +374,19 @@ impl CryptoProvider {
                     source: e,
                 })
             })?;
-            let bob = kx.start_exchange(Buf::new()).map_err(|e| {
-                provider_error(CryptoProviderValidationError::KeyExchangeStartFailed {
-                    group,
-                    source: e,
-                })
-            })?;
 
-            let alice_pub = alice.pub_key().to_vec();
-            let bob_pub = bob.pub_key().to_vec();
+            let mut bob_pub = Buf::new();
+            let mut bob_secret = Buf::new();
+            kx.server_exchange(alice.pub_key(), &mut bob_pub, &mut bob_secret)
+                .map_err(|e| {
+                    provider_error(CryptoProviderValidationError::KeyExchangeCompleteFailed {
+                        group,
+                        source: e,
+                    })
+                })?;
 
             let mut alice_secret = Buf::new();
             alice.complete(&bob_pub, &mut alice_secret).map_err(|e| {
-                provider_error(CryptoProviderValidationError::KeyExchangeCompleteFailed {
-                    group,
-                    source: e,
-                })
-            })?;
-
-            let mut bob_secret = Buf::new();
-            bob.complete(&alice_pub, &mut bob_secret).map_err(|e| {
                 provider_error(CryptoProviderValidationError::KeyExchangeCompleteFailed {
                     group,
                     source: e,
@@ -686,7 +683,7 @@ mod tests_aws_lc_rs {
     fn test_default_provider_has_kx_groups() {
         let provider = aws_lc_rs::default_provider();
         let count = provider.supported_kx_groups().count();
-        assert_eq!(count, 3); // X25519, P-256, and P-384
+        assert_eq!(count, 4); // X25519, P-256, P-384 and X25519MLKEM768
     }
 
     #[test]

@@ -562,6 +562,17 @@ impl Dtls {
         }
     }
 
+    /// The group a DTLS 1.3 handshake agreed on its keys with.
+    ///
+    /// Returns `None` until the server chose it, and for DTLS 1.2.
+    pub fn key_exchange_group(&self) -> Option<NamedGroup> {
+        match self.inner.as_ref()? {
+            Inner::Client13(client) => client.kx_group(),
+            Inner::Server13(server) => server.kx_group(),
+            Inner::Client12(_) | Inner::Server12(_) | Inner::ClientPending(_) => None,
+        }
+    }
+
     /// Return true while DTLS shutdown is in progress.
     ///
     /// This becomes true after local shutdown starts, or while a received

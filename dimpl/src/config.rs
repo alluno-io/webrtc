@@ -277,15 +277,15 @@ impl Config {
     ///
     /// Returns all provider-supported key exchange groups when no filter
     /// is set. When a filter is set via the builder's `kx_groups` method,
-    /// only groups in both the provider and the filter are returned.
+    /// only groups in both the provider and the filter are returned, in the
+    /// order of the filter.
     pub fn kx_groups(&self) -> impl Iterator<Item = &'static dyn SupportedKxGroup> + '_ {
-        let filter = self.kx_groups.as_ref();
-        self.crypto_provider
-            .supported_kx_groups()
-            .filter(move |kx| match filter {
-                Some(list) => list.contains(&kx.name()),
-                None => true,
-            })
+        let mut groups: Vec<_> = self.crypto_provider.supported_kx_groups().collect();
+        if let Some(list) = &self.kx_groups {
+            groups.retain(|kx| list.contains(&kx.name()));
+            groups.sort_by_key(|kx| list.iter().position(|name| *name == kx.name()));
+        }
+        groups.into_iter()
     }
 }
 
@@ -607,6 +607,7 @@ impl ConfigBuilder {
         if has_non_psk_dtls12 {
             let dtls12_kx_count = crypto_provider
                 .supported_kx_groups()
+                .filter(|kx| kx.name().is_dtls12())
                 .filter(&filtered_kx)
                 .count();
             if dtls12_kx_count == 0 {

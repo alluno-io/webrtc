@@ -56,6 +56,7 @@ use crate::dtls13::message::SupportedGroupsExtension;
 use crate::dtls13::message::SupportedVersionsClientHello;
 use crate::dtls13::message::UseSrtpExtension;
 use crate::timer::HandshakeTimers;
+use crate::types::NamedGroupVec;
 use crate::{Error, InternalError, KeyingMaterial, Output};
 
 /// DTLS 1.3 client
@@ -232,6 +233,11 @@ impl Client {
     pub fn is_closing(&self) -> bool {
         (matches!(self.state, State::HalfClosedLocal | State::Closed) && !self.is_closed())
             || self.engine.close_notify_pending()
+    }
+
+    /// The group the keys were agreed with, once they are.
+    pub fn kx_group(&self) -> Option<NamedGroup> {
+        self.engine.kx_group()
     }
 
     pub fn is_closed(&self) -> bool {
@@ -664,6 +670,7 @@ impl State {
         key_exchange
             .complete(peer_pub_key, &mut shared_secret)
             .map_err(Error::CryptoError)?;
+        client.engine.set_kx_group(server_group);
 
         // Derive handshake secrets
         let (c_hs_traffic, s_hs_traffic, handshake_secret) =
@@ -1231,7 +1238,7 @@ fn handshake_create_client_hello(
 
     // 2. supported_groups extension
     let sg_start = ext_buf.len();
-    let groups: ArrayVec<NamedGroup, 4> = engine.config().kx_groups().map(|g| g.name()).collect();
+    let groups: NamedGroupVec = engine.config().kx_groups().map(|g| g.name()).collect();
     let sg = SupportedGroupsExtension { groups };
     sg.serialize(&mut ext_buf);
     let sg_end = ext_buf.len();

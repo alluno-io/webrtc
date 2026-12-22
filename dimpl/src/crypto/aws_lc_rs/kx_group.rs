@@ -4,6 +4,7 @@ use aws_lc_rs::agreement::{ECDH_P256, ECDH_P384, UnparsedPublicKey, X25519};
 use aws_lc_rs::agreement::{EphemeralPrivateKey, agree_ephemeral};
 
 use super::super::{ActiveKeyExchange, SupportedKxGroup};
+use super::kx_hybrid::X25519MlKem768Kx;
 use crate::buffer::Buf;
 use crate::types::NamedGroup;
 use crate::{CryptoError, CryptoOperation};
@@ -135,10 +136,15 @@ impl SupportedKxGroup for P384 {
 static KX_GROUP_X25519: X25519Kx = X25519Kx;
 static KX_GROUP_P256: P256 = P256;
 static KX_GROUP_P384: P384 = P384;
+static KX_GROUP_X25519_ML_KEM_768: X25519MlKem768Kx = X25519MlKem768Kx;
 
 /// All supported key exchange groups.
-pub(super) static ALL_KX_GROUPS: &[&dyn SupportedKxGroup] =
-    &[&KX_GROUP_X25519, &KX_GROUP_P256, &KX_GROUP_P384];
+pub(super) static ALL_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
+    &KX_GROUP_X25519,
+    &KX_GROUP_P256,
+    &KX_GROUP_P384,
+    &KX_GROUP_X25519_ML_KEM_768,
+];
 
 #[cfg(test)]
 mod tests {

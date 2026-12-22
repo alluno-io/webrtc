@@ -1,9 +1,10 @@
+use super::SrtpProfileId;
 use super::parse_cookie_extension;
 use super::{CompressionMethod, Dtls13CipherSuite, ProtocolVersion};
 use super::{Cookie, Extension, Random, SessionId};
 use super::{ExtensionType, KeyShareClientHello, SignatureAlgorithmsExtension};
-use super::{NamedGroup, SrtpProfileId};
 use super::{SupportedGroupsExtension, SupportedVersionsClientHello, UseSrtpExtension};
+use crate::types::NamedGroupVec;
 use arrayvec::ArrayVec;
 use nom::bytes::complete::take;
 use nom::error::{Error, ErrorKind};
@@ -30,7 +31,7 @@ pub struct ClientHello {
 struct ParsedExtensions {
     supported_versions: Option<SupportedVersionsClientHello>,
     key_share: Option<KeyShareClientHello>,
-    supported_groups: Option<ArrayVec<NamedGroup, 4>>,
+    supported_groups: Option<NamedGroupVec>,
     srtp_profiles: Option<ArrayVec<SrtpProfileId, 3>>,
 }
 
@@ -207,7 +208,7 @@ impl ClientHello {
         self.parsed_extensions.key_share.as_ref()
     }
 
-    pub fn supported_groups(&self) -> Option<&ArrayVec<NamedGroup, 4>> {
+    pub fn supported_groups(&self) -> Option<&NamedGroupVec> {
         self.parsed_extensions.supported_groups.as_ref()
     }
 

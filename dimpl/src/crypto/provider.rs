@@ -288,6 +288,23 @@ pub trait SupportedKxGroup: CryptoSafe {
     /// Start a new key exchange, generating ephemeral keypair.
     /// The provided `buf` will be used to store the public key.
     fn start_exchange(&self, buf: Buf) -> Result<Box<dyn ActiveKeyExchange>, CryptoError>;
+
+    /// Answer the peer's key share as the server, writing this side's share to `share` and the
+    /// shared secret to `secret`.
+    ///
+    /// A key encapsulation group needs the peer's share before it has one of its own, so it
+    /// provides this in place of starting an exchange.
+    fn server_exchange(
+        &self,
+        peer_share: &[u8],
+        share: &mut Buf,
+        secret: &mut Buf,
+    ) -> Result<(), CryptoError> {
+        let exchange = self.start_exchange(Buf::new())?;
+        share.clear();
+        share.extend_from_slice(exchange.pub_key());
+        exchange.complete(peer_share, secret)
+    }
 }
 
 /// Signature verification against certificates.

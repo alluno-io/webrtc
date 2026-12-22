@@ -1,6 +1,5 @@
 use crate::buffer::Buf;
-use crate::types::NamedGroup;
-use arrayvec::ArrayVec;
+use crate::types::{NamedGroup, NamedGroupVec};
 use nom::Err;
 use nom::IResult;
 use nom::bytes::complete::take;
@@ -9,7 +8,7 @@ use nom::error::{Error, ErrorKind};
 /// SupportedGroups extension as defined in RFC 8422
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SupportedGroupsExtension {
-    pub groups: ArrayVec<NamedGroup, 4>,
+    pub groups: NamedGroupVec,
 }
 
 impl SupportedGroupsExtension {
@@ -24,7 +23,7 @@ impl SupportedGroupsExtension {
             return Err(Err::Failure(Error::new(input, ErrorKind::LengthValue)));
         }
 
-        let mut groups: ArrayVec<NamedGroup, 4> = ArrayVec::new();
+        let mut groups = NamedGroupVec::new();
 
         // Parse groups; only include supported groups (skip Unknown and unsupported)
         while !current_input.is_empty() {
@@ -60,7 +59,7 @@ mod tests {
 
     #[test]
     fn test_supported_groups_extension() {
-        let mut groups = ArrayVec::new();
+        let mut groups = NamedGroupVec::new();
         groups.push(NamedGroup::X25519);
         groups.push(NamedGroup::Secp256r1);
 
@@ -103,7 +102,7 @@ mod tests {
     #[test]
     fn capacity_matches_supported() {
         let ext = SupportedGroupsExtension {
-            groups: ArrayVec::new(),
+            groups: NamedGroupVec::new(),
         };
         assert_eq!(
             ext.groups.capacity(),

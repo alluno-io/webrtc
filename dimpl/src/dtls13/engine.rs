@@ -26,7 +26,7 @@ use crate::dtls13::message::KeyUpdateRequest;
 use crate::dtls13::message::MessageType;
 use crate::dtls13::message::Sequence;
 use crate::timer::{HandshakeTimers, Timeout, deadline};
-use crate::types::{HashAlgorithm, Random};
+use crate::types::{HashAlgorithm, NamedGroup, Random};
 use crate::window::ReplayWindow;
 use crate::{Config, DtlsCertificate, Error, InternalError, Output, SeededRng};
 
@@ -63,6 +63,9 @@ pub struct Engine {
 
     /// The cipher suite in use. Set by ServerHello.
     cipher_suite: Option<Dtls13CipherSuite>,
+
+    /// The group the keys were agreed with. Set by ServerHello.
+    kx_group: Option<NamedGroup>,
 
     /// Handshake send keys (epoch 2)
     hs_send_keys: Option<EpochKeys>,
@@ -224,6 +227,7 @@ impl Engine {
             queue_rx: QueueRx::new(),
             queue_tx: QueueTx::new(),
             cipher_suite: None,
+            kx_group: None,
             hs_send_keys: None,
             hs_recv_keys: None,
             hs_expected_recv_seq: 0,
@@ -319,6 +323,14 @@ impl Engine {
 
     pub fn set_cipher_suite(&mut self, cipher_suite: Dtls13CipherSuite) {
         self.cipher_suite = Some(cipher_suite);
+    }
+
+    pub fn kx_group(&self) -> Option<NamedGroup> {
+        self.kx_group
+    }
+
+    pub fn set_kx_group(&mut self, group: NamedGroup) {
+        self.kx_group = Some(group);
     }
 
     pub fn app_send_epoch(&self) -> u16 {

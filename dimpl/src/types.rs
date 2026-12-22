@@ -141,6 +141,8 @@ impl NamedGroup {
     pub const X25519: Self = Self(29);
     /// X448 (Curve448 for ECDHE).
     pub const X448: Self = Self(30);
+    /// X25519MLKEM768, ML-KEM-768 together with X25519 (DTLS 1.3 only).
+    pub const X25519MlKem768: Self = Self(4588);
 
     /// Convert a wire format u16 value to a `NamedGroup`.
     pub const fn from_u16(value: u16) -> Self {
@@ -154,7 +156,7 @@ impl NamedGroup {
 
     /// Returns true if this is not a known TLS named group wire value.
     pub const fn is_unknown(&self) -> bool {
-        !matches!(*self, Self(1..=25 | 29..=30))
+        !matches!(*self, Self(1..=25 | 29..=30 | 4588))
     }
 
     /// Parse a `NamedGroup` from wire format.
@@ -163,13 +165,18 @@ impl NamedGroup {
         Ok((input, NamedGroup::from_u16(value)))
     }
 
+    /// Returns true if DTLS 1.2 can negotiate this group.
+    pub const fn is_dtls12(&self) -> bool {
+        self.0 != Self::X25519MlKem768.0
+    }
+
     /// Returns true if this named group is supported by this implementation.
     pub fn is_supported(&self) -> bool {
         Self::supported().contains(self)
     }
 
     /// All recognized named groups (every non-`Unknown` variant).
-    pub const fn all() -> &'static [NamedGroup; 27] {
+    pub const fn all() -> &'static [NamedGroup; 28] {
         &[
             NamedGroup::Sect163k1,
             NamedGroup::Sect163r1,
@@ -198,12 +205,14 @@ impl NamedGroup {
             NamedGroup::Secp521r1,
             NamedGroup::X25519,
             NamedGroup::X448,
+            NamedGroup::X25519MlKem768,
         ]
     }
 
     /// Supported named groups in preference order.
-    pub const fn supported() -> &'static [NamedGroup; 4] {
+    pub const fn supported() -> &'static [NamedGroup; 5] {
         &[
+            NamedGroup::X25519MlKem768,
             NamedGroup::X25519,
             NamedGroup::Secp256r1,
             NamedGroup::Secp384r1,
@@ -242,6 +251,7 @@ impl fmt::Debug for NamedGroup {
             NamedGroup::Secp521r1 => f.write_str("Secp521r1"),
             NamedGroup::X25519 => f.write_str("X25519"),
             NamedGroup::X448 => f.write_str("X448"),
+            NamedGroup::X25519MlKem768 => f.write_str("X25519MlKem768"),
             _ => f.debug_tuple("Unknown").field(&self.0).finish(),
         }
     }

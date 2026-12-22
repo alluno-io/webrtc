@@ -64,6 +64,7 @@ use crate::dtls13::message::SupportedVersionsServerHello;
 use crate::dtls13::message::UseSrtpExtension;
 use crate::dtls13::message::parse_cookie_extension;
 use crate::timer::Timeout;
+use crate::types::NamedGroupVec;
 use crate::{Config, DtlsCertificate, Error, InternalError, Output};
 
 /// Magic random value indicating HelloRetryRequest (RFC 8446 Section 4.1.3).
@@ -247,6 +248,11 @@ impl Server {
     pub fn is_closing(&self) -> bool {
         (matches!(self.state, State::HalfClosedLocal | State::Closed) && !self.is_closed())
             || self.engine.close_notify_pending()
+    }
+
+    /// The group the keys were agreed with, once they are.
+    pub fn kx_group(&self) -> Option<NamedGroup> {
+        self.engine.kx_group()
     }
 
     pub fn is_closed(&self) -> bool {
@@ -539,7 +545,7 @@ impl State {
 
         // Pre-compute whether we also need a key_share group selection, so
         // we can piggyback it on a cookie HRR (avoiding two sequential HRRs).
-        let our_groups: ArrayVec<NamedGroup, 4> = server
+        let our_groups: NamedGroupVec = server
             .engine
             .config()
             .kx_groups()
@@ -692,24 +698,15 @@ impl State {
                 crate::CryptoError::KeyExchangeGroupNotFound(selected_group),
             ))?;
 
-        let kx_buf = server.engine.pop_buffer();
-        let key_exchange = kx_group
-            .start_exchange(kx_buf)
-            .map_err(Error::CryptoError)?;
-
-        // Store server's public key in extension_data
-        server.extension_data.clear();
-        let pub_key = key_exchange.pub_key();
-        let pub_key_start = server.extension_data.len();
-        server.extension_data.extend_from_slice(pub_key);
-        let pub_key_end = server.extension_data.len();
-
-        // Complete ECDHE with client's public key
         let peer_pub_key = &server.defragment_buffer[peer_key_range];
         let mut shared_secret = server.engine.pop_buffer();
-        key_exchange
-            .complete(peer_pub_key, &mut shared_secret)
+        server.extension_data.clear();
+        kx_group
+            .server_exchange(peer_pub_key, &mut server.extension_data, &mut shared_secret)
             .map_err(Error::CryptoError)?;
+        server.engine.set_kx_group(selected_group);
+        let pub_key_start = 0;
+        let pub_key_end = server.extension_data.len();
 
         server.shared_secret = Some(shared_secret);
 

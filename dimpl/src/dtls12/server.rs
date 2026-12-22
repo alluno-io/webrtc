@@ -554,6 +554,7 @@ impl State {
             .config()
             .kx_groups()
             .map(|g| g.name())
+            .filter(NamedGroup::is_dtls12)
             .collect();
         let selected_named_group = select_named_group(
             server.client_supported_groups.as_ref(),
