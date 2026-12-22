@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "data",
+    "dimpl",
     "dtls",
     "examples",
     "ice",
