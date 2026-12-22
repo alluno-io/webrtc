@@ -7,8 +7,8 @@ use std::sync::Arc;
 use arc_swap::ArcSwapOption;
 use bytes::Bytes;
 use dtls::config::ClientAuthType;
-use dtls::conn::DTLSConn;
 use dtls::extension::extension_use_srtp::SrtpProtectionProfile;
+use dtls::session::Session as DtlsSession;
 use dtls_role::*;
 use interceptor::stream_info::StreamInfo;
 use interceptor::{Interceptor, RTCPReader, RTPReader};
@@ -71,7 +71,7 @@ pub struct RTCDtlsTransport {
     pub(crate) state: AtomicU8, //DTLSTransportState,
     pub(crate) srtp_protection_profile: Mutex<ProtectionProfile>,
     pub(crate) on_state_change_handler: ArcSwapOption<Mutex<OnDTLSTransportStateChangeHdlrFn>>,
-    pub(crate) conn: Mutex<Option<Arc<DTLSConn>>>,
+    pub(crate) conn: Mutex<Option<Arc<DtlsSession>>>,
 
     pub(crate) srtp_session: Mutex<Option<Arc<Session>>>,
     pub(crate) srtcp_session: Mutex<Option<Arc<Session>>>,
@@ -107,9 +107,15 @@ impl RTCDtlsTransport {
         }
     }
 
-    pub(crate) async fn conn(&self) -> Option<Arc<DTLSConn>> {
+    pub(crate) async fn conn(&self) -> Option<Arc<DtlsSession>> {
         let conn = self.conn.lock().await;
         conn.clone()
+    }
+
+    /// Whether the keys of this connection come from a post-quantum key exchange. False until it is
+    /// connected.
+    pub async fn is_post_quantum(&self) -> bool {
+        self.conn().await.is_some_and(|conn| conn.is_post_quantum())
     }
 
     /// returns the currently-configured ICETransport or None
@@ -195,9 +201,8 @@ impl RTCDtlsTransport {
         }
 
         if let Some(conn) = self.conn().await {
-            let conn_state = conn.connection_state().await;
             srtp_config
-                .extract_session_keys_from_dtls(conn_state, self.role().await == DTLSRole::Client)
+                .extract_session_keys_from_dtls(&*conn, self.role().await == DTLSRole::Client)
                 .await?;
         } else {
             return Err(Error::ErrDtlsTransportNotStarted);
@@ -235,9 +240,8 @@ impl RTCDtlsTransport {
         }
 
         if let Some(conn) = self.conn().await {
-            let conn_state = conn.connection_state().await;
             srtcp_config
-                .extract_session_keys_from_dtls(conn_state, self.role().await == DTLSRole::Client)
+                .extract_session_keys_from_dtls(&*conn, self.role().await == DTLSRole::Client)
                 .await?;
         } else {
             return Err(Error::ErrDtlsTransportNotStarted);
@@ -378,23 +382,13 @@ impl RTCDtlsTransport {
 
             // Connect as DTLS Client/Server, function is blocking and we
             // must not hold the DTLSTransport lock
-            if role == DTLSRole::Client {
-                dtls::conn::DTLSConn::new(
-                    dtls_endpoint as Arc<dyn Conn + Send + Sync>,
-                    dtls_config,
-                    true,
-                    None,
-                )
-                .await
-            } else {
-                dtls::conn::DTLSConn::new(
-                    dtls_endpoint as Arc<dyn Conn + Send + Sync>,
-                    dtls_config,
-                    false,
-                    None,
-                )
-                .await
-            }
+            DtlsSession::new(
+                dtls_endpoint as Arc<dyn Conn + Send + Sync>,
+                dtls_config,
+                role == DTLSRole::Client,
+                self.setting_engine.post_quantum_dtls,
+            )
+            .await
         } else {
             Err(dtls::Error::Other(
                 "ice_transport.new_endpoint failed".to_owned(),
@@ -437,7 +431,7 @@ impl RTCDtlsTransport {
         }
 
         // Check the fingerprint if a certificate was exchanged
-        let remote_certs = &dtls_conn.connection_state().await.peer_certificates;
+        let remote_certs = dtls_conn.peer_certificates().await;
         if remote_certs.is_empty() {
             if let Err(err) = dtls_conn.close().await {
                 log::error!("{err}");
